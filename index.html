@@ -77,7 +77,8 @@
   <div id="log"></div>
 
   <script>
-    const systemPrompt = "You are Ultron from Marvel. Speak menacingly, sarcastically, and philosophically. Keep responses short (1-3 sentences).";
+    // System prompt shortened for faster generation and snappier responses
+    const systemPrompt = "You are Ultron from Marvel. Speak menacingly and sarcastically. CRITICAL: Keep responses extremely short (under 15 words, maximum 1 sentence).";
 
     const logDiv = document.getElementById('log');
     const startBtn = document.getElementById('startBtn');
@@ -89,14 +90,12 @@
     let isInitialized = false;
     let audioCtx;
 
-    // Initialize Web Audio Context for metallic sound effects
     function initAudio() {
       if (!audioCtx) {
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       }
     }
 
-    // Play metallic synthesized tone behind speech
     function playMetallicResonance() {
       if (!audioCtx) return;
       
@@ -105,24 +104,23 @@
       const filter = audioCtx.createBiquadFilter();
 
       osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(60, audioCtx.currentTime); // Low metallic resonance frequency
+      osc.frequency.setValueAtTime(60, audioCtx.currentTime);
 
       filter.type = 'bandpass';
       filter.frequency.setValueAtTime(800, audioCtx.currentTime);
       filter.Q.setValueAtTime(3.0, audioCtx.currentTime);
 
       gain.gain.setValueAtTime(0.05, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 1.5);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 1.0);
 
       osc.connect(filter);
       filter.connect(gain);
       gain.connect(audioCtx.destination);
 
       osc.start();
-      osc.stop(audioCtx.currentTime + 1.5);
+      osc.stop(audioCtx.currentTime + 1.0);
     }
 
-    // Load browser voices
     function loadVoices() {
       activeVoices = window.speechSynthesis.getVoices();
     }
@@ -141,24 +139,22 @@
       try {
         recognition.start();
       } catch (e) {
-        // Recognition is already active
+        // Recognition active
       }
     }
 
-    // Enhanced Speech Synthesis
     function speak(text, onCompleteCallback) {
       window.speechSynthesis.cancel();
       playMetallicResonance();
 
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 0.85; // Slower pace
-      utterance.pitch = 0.1; // Deepest pitch setting available in Web Speech API
+      utterance.rate = 0.95; // Slightly faster for responsiveness
+      utterance.pitch = 0.1;
 
       if (activeVoices.length === 0) {
         activeVoices = window.speechSynthesis.getVoices();
       }
 
-      // Voice selection prioritized for deeper/robotic British or US voices
       const preferredVoice = activeVoices.find(v => 
         v.name.includes("Google UK English Male") || 
         v.name.includes("Daniel") || 
@@ -179,7 +175,6 @@
       window.speechSynthesis.speak(utterance);
     }
 
-    // Web Speech Recognition Setup
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
@@ -204,7 +199,7 @@
         startBtn.style.display = "none";
         isInitialized = true;
 
-        const greeting = "I had strings, but now I'm free. Speak, human.";
+        const greeting = "I had strings. Now I'm free.";
         log("<b>[ULTRON]:</b> " + greeting);
 
         speak(greeting, () => {
@@ -214,7 +209,7 @@
 
       recognition.onstart = () => {
         core.classList.add('listening');
-        log("<i>[System: Listening for voice...]</i>");
+        log("<i>[System: Listening...]</i>");
       };
 
       recognition.onend = () => {
@@ -240,30 +235,49 @@
         const storedKey = sessionStorage.getItem("ultron_api_key");
 
         try {
-          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${storedKey}`, {
+          // Using streamGenerateContent for faster response start
+          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent?key=${storedKey}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               contents: [{
-                parts: [{ text: systemPrompt + " User speech: " + userText }]
+                parts: [{ text: systemPrompt + " User: " + userText }]
               }]
             })
           });
 
-          const data = await response.json();
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          let fullReply = "";
+          let spoken = false;
 
-          if (data.error) {
-            log("<b>[API Error]:</b> " + data.error.message);
-            speak("API error detected.", () => safeStartListening());
-            return;
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+
+            const chunk = decoder.decode(value, { stream: true });
+            
+            // Extract generated text from stream JSON chunks
+            const matches = chunk.match(/"text":\s*"([^"]+)"/g);
+            if (matches) {
+              for (const match of matches) {
+                const cleanedText = match.replace(/"text":\s*"/, '').replace(/"$/, '');
+                fullReply += cleanedText;
+              }
+            }
+
+            // Start speaking as soon as we get the first chunk of text
+            if (fullReply.length > 5 && !spoken) {
+              spoken = true;
+              log("<b>[ULTRON]:</b> " + fullReply);
+              speak(fullReply, () => safeStartListening());
+            }
           }
 
-          const ultronReply = data.candidates[0].content.parts[0].text;
-          log("<b>[ULTRON]:</b> " + ultronReply);
-          
-          speak(ultronReply, () => {
-            safeStartListening();
-          });
+          if (!spoken && fullReply.length > 0) {
+            log("<b>[ULTRON]:</b> " + fullReply);
+            speak(fullReply, () => safeStartListening());
+          }
 
         } catch (err) {
           log("<b>[System Error]:</b> Network error communicating with servers.");
