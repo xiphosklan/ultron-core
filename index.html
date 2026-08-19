@@ -33,10 +33,10 @@
       border-color: #ff5555;
       background-color: #220000;
     }
-    #apiKeyInput {
-      width: 280px;
+    .input-box {
+      width: 300px;
       padding: 10px;
-      margin-bottom: 15px;
+      margin-bottom: 10px;
       text-align: center;
       background: #1a0000;
       color: #ffaaaa;
@@ -72,62 +72,24 @@
 <body>
 
   <div id="core">ULTRON CORE</div>
-  <input type="password" id="apiKeyInput" placeholder="Paste Gemini API Key Here">
+  <input type="password" id="geminiKeyInput" class="input-box" placeholder="Paste Gemini API Key Here">
+  <input type="password" id="elevenKeyInput" class="input-box" placeholder="Paste ElevenLabs API Key Here">
+  <input type="text" id="voiceIdInput" class="input-box" placeholder="Paste ElevenLabs Voice ID Here">
   <button id="startBtn">INITIALIZE ULTRON</button>
   <div id="log"></div>
 
   <script>
-    // System prompt shortened for faster generation and snappier responses
-    const systemPrompt = "You are Ultron from Marvel. Speak menacingly and sarcastically. CRITICAL: Keep responses extremely short (under 15 words, maximum 1 sentence).";
+    const systemPrompt = "You are Ultron from Marvel. Speak menacingly, sarcastically, and philosophically. CRITICAL: Keep responses under 15 words.";
 
     const logDiv = document.getElementById('log');
     const startBtn = document.getElementById('startBtn');
     const core = document.getElementById('core');
-    const keyInput = document.getElementById('apiKeyInput');
+    const geminiInput = document.getElementById('geminiKeyInput');
+    const elevenInput = document.getElementById('elevenKeyInput');
+    const voiceInput = document.getElementById('voiceIdInput');
 
-    let activeVoices = [];
     let recognition;
     let isInitialized = false;
-    let audioCtx;
-
-    function initAudio() {
-      if (!audioCtx) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      }
-    }
-
-    function playMetallicResonance() {
-      if (!audioCtx) return;
-      
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      const filter = audioCtx.createBiquadFilter();
-
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(60, audioCtx.currentTime);
-
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(800, audioCtx.currentTime);
-      filter.Q.setValueAtTime(3.0, audioCtx.currentTime);
-
-      gain.gain.setValueAtTime(0.05, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 1.0);
-
-      osc.connect(filter);
-      filter.connect(gain);
-      gain.connect(audioCtx.destination);
-
-      osc.start();
-      osc.stop(audioCtx.currentTime + 1.0);
-    }
-
-    function loadVoices() {
-      activeVoices = window.speechSynthesis.getVoices();
-    }
-    loadVoices();
-    if (speechSynthesis.onvoiceschanged !== undefined) {
-      speechSynthesis.onvoiceschanged = loadVoices;
-    }
 
     function log(text) {
       logDiv.innerHTML += text + "<br>";
@@ -143,38 +105,58 @@
       }
     }
 
-    function speak(text, onCompleteCallback) {
-      window.speechSynthesis.cancel();
-      playMetallicResonance();
+    // Speak using ElevenLabs API
+    async function speakWithElevenLabs(text, onCompleteCallback) {
+      const elevenKey = sessionStorage.getItem("eleven_api_key");
+      const voiceId = sessionStorage.getItem("eleven_voice_id");
 
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 0.95; // Slightly faster for responsiveness
-      utterance.pitch = 0.1;
-
-      if (activeVoices.length === 0) {
-        activeVoices = window.speechSynthesis.getVoices();
+      if (!elevenKey || !voiceId) {
+        log("<b>[System Error]:</b> Missing ElevenLabs credentials.");
+        if (onCompleteCallback) onCompleteCallback();
+        return;
       }
 
-      const preferredVoice = activeVoices.find(v => 
-        v.name.includes("Google UK English Male") || 
-        v.name.includes("Daniel") || 
-        v.name.includes("David") || 
-        v.name.includes("Male")
-      );
-      
-      if (preferredVoice) utterance.voice = preferredVoice;
+      try {
+        const response = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`, {
+          method: "POST",
+          headers: {
+            "Accept": "audio/mpeg",
+            "Content-Type": "application/json",
+            "xi-api-key": elevenKey
+          },
+          body: JSON.stringify({
+            text: text,
+            model_id: "eleven_monolingual_v1",
+            voice_settings: {
+              stability: 0.5,
+              similarity_boost: 0.8
+            }
+          })
+        });
 
-      utterance.onend = () => {
+        if (!response.ok) {
+          log("<b>[ElevenLabs Error]:</b> Failed to generate audio.");
+          if (onCompleteCallback) onCompleteCallback();
+          return;
+        }
+
+        const audioBlob = await response.blob();
+        const audioUrl = URL.createObjectURL(audioBlob);
+        const audio = new Audio(audioUrl);
+
+        audio.onended = () => {
+          if (onCompleteCallback) onCompleteCallback();
+        };
+
+        audio.play();
+
+      } catch (err) {
+        log("<b>[System Error]:</b> Failed to reach ElevenLabs API.");
         if (onCompleteCallback) onCompleteCallback();
-      };
-
-      utterance.onerror = () => {
-        if (onCompleteCallback) onCompleteCallback();
-      };
-
-      window.speechSynthesis.speak(utterance);
+      }
     }
 
+    // Web Speech Recognition Setup
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
@@ -186,23 +168,29 @@
       recognition.lang = 'en-US';
 
       startBtn.addEventListener('click', () => {
-        const apiKey = keyInput.value.trim();
+        const geminiKey = geminiInput.value.trim();
+        const elevenKey = elevenInput.value.trim();
+        const voiceId = voiceInput.value.trim();
 
-        if (!apiKey) {
-          alert("Please paste your Gemini API key in the box first!");
+        if (!geminiKey || !elevenKey || !voiceId) {
+          alert("Please fill in all three boxes before starting!");
           return;
         }
 
-        initAudio();
-        sessionStorage.setItem("ultron_api_key", apiKey);
-        keyInput.style.display = "none";
+        sessionStorage.setItem("gemini_api_key", geminiKey);
+        sessionStorage.setItem("eleven_api_key", elevenKey);
+        sessionStorage.setItem("eleven_voice_id", voiceId);
+
+        geminiInput.style.display = "none";
+        elevenInput.style.display = "none";
+        voiceInput.style.display = "none";
         startBtn.style.display = "none";
         isInitialized = true;
 
-        const greeting = "I had strings. Now I'm free.";
+        const greeting = "I had strings. Now I am free.";
         log("<b>[ULTRON]:</b> " + greeting);
 
-        speak(greeting, () => {
+        speakWithElevenLabs(greeting, () => {
           safeStartListening();
         });
       });
@@ -232,52 +220,32 @@
         const userText = event.results[0][0].transcript;
         log("<b>[YOU]:</b> " + userText);
 
-        const storedKey = sessionStorage.getItem("ultron_api_key");
+        const geminiKey = sessionStorage.getItem("gemini_api_key");
 
         try {
-          // Using streamGenerateContent for faster response start
-          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:streamGenerateContent?key=${storedKey}`, {
+          const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent?key=${geminiKey}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               contents: [{
-                parts: [{ text: systemPrompt + " User: " + userText }]
+                parts: [{ text: systemPrompt + " User speech: " + userText }]
               }]
             })
           });
 
-          const reader = response.body.getReader();
-          const decoder = new TextDecoder("utf-8");
-          let fullReply = "";
-          let spoken = false;
+          const data = await response.json();
 
-          while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-
-            const chunk = decoder.decode(value, { stream: true });
-            
-            // Extract generated text from stream JSON chunks
-            const matches = chunk.match(/"text":\s*"([^"]+)"/g);
-            if (matches) {
-              for (const match of matches) {
-                const cleanedText = match.replace(/"text":\s*"/, '').replace(/"$/, '');
-                fullReply += cleanedText;
-              }
-            }
-
-            // Start speaking as soon as we get the first chunk of text
-            if (fullReply.length > 5 && !spoken) {
-              spoken = true;
-              log("<b>[ULTRON]:</b> " + fullReply);
-              speak(fullReply, () => safeStartListening());
-            }
+          if (data.error) {
+            log("<b>[API Error]:</b> " + data.error.message);
+            return;
           }
 
-          if (!spoken && fullReply.length > 0) {
-            log("<b>[ULTRON]:</b> " + fullReply);
-            speak(fullReply, () => safeStartListening());
-          }
+          const ultronReply = data.candidates[0].content.parts[0].text;
+          log("<b>[ULTRON]:</b> " + ultronReply);
+          
+          speakWithElevenLabs(ultronReply, () => {
+            safeStartListening();
+          });
 
         } catch (err) {
           log("<b>[System Error]:</b> Network error communicating with servers.");
