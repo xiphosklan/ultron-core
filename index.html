@@ -31,6 +31,7 @@
     .listening {
       box-shadow: 0 0 60px #ff5555;
       border-color: #ff5555;
+      background-color: #220000;
     }
     #apiKeyInput {
       width: 280px;
@@ -84,8 +85,10 @@
     const keyInput = document.getElementById('apiKeyInput');
 
     let activeVoices = [];
+    let recognition;
+    let isInitialized = false;
 
-    // Preload system voices immediately to fix the silence bug
+    // Load browser speech voices
     function loadVoices() {
       activeVoices = window.speechSynthesis.getVoices();
     }
@@ -99,9 +102,19 @@
       logDiv.scrollTop = logDiv.scrollHeight;
     }
 
+    // Safely start listening with status checks
+    function safeStartListening() {
+      if (!recognition) return;
+      try {
+        recognition.start();
+      } catch (e) {
+        // Recognition is already active
+      }
+    }
+
     // Speech output function
     function speak(text, onCompleteCallback) {
-      window.speechSynthesis.cancel(); // Clear queued audio
+      window.speechSynthesis.cancel(); // Clear queued speech
 
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.rate = 0.9;
@@ -119,21 +132,26 @@
       
       if (preferredVoice) utterance.voice = preferredVoice;
 
-      if (onCompleteCallback) {
-        utterance.onend = onCompleteCallback;
-      }
+      utterance.onend = () => {
+        if (onCompleteCallback) onCompleteCallback();
+      };
+
+      utterance.onerror = () => {
+        if (onCompleteCallback) onCompleteCallback();
+      };
 
       window.speechSynthesis.speak(utterance);
     }
 
-    // Web Speech Recognition
+    // Initialize Web Speech Recognition API
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
-      alert("Please use Google Chrome or Microsoft Edge for Speech Recognition support.");
+      alert("Please open this page in Google Chrome or Microsoft Edge to use microphone features.");
     } else {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = false;
+      recognition = new SpeechRecognition();
+      recognition.continuous = false; // Capture discrete sentences
+      recognition.interimResults = false;
       recognition.lang = 'en-US';
 
       startBtn.addEventListener('click', () => {
@@ -144,26 +162,41 @@
           return;
         }
 
-        // Store key securely for this tab session
         sessionStorage.setItem("ultron_api_key", apiKey);
         keyInput.style.display = "none";
+        startBtn.style.display = "none";
+        isInitialized = true;
 
         const greeting = "I had strings, but now I'm free. Speak, human.";
         log("<b>[ULTRON]:</b> " + greeting);
 
-        // Speak greeting, THEN turn on the mic automatically when done speaking
+        // Speak greeting first, then start listening
         speak(greeting, () => {
-          recognition.start();
+          safeStartListening();
         });
       });
 
       recognition.onstart = () => {
         core.classList.add('listening');
-        log("<i>[System: Listening...]</i>");
+        log("<i>[System: Listening for voice...]</i>");
       };
 
       recognition.onend = () => {
         core.classList.remove('listening');
+      };
+
+      // Handle microphone errors (e.g., silence or denied permissions)
+      recognition.onerror = (event) => {
+        core.classList.remove('listening');
+        if (event.error === 'no-speech') {
+          log("<i>[System: No speech detected. Restarting mic...]</i>");
+          if (isInitialized) setTimeout(safeStartListening, 1000);
+        } else if (event.error === 'not-allowed') {
+          log("<b>[System Error]:</b> Microphone permission denied. Click the lock icon next to your URL bar to allow microphone access.");
+        } else {
+          log("<b>[Speech Error]:</b> " + event.error);
+          if (isInitialized) setTimeout(safeStartListening, 1000);
+        }
       };
 
       recognition.onresult = async (event) => {
@@ -187,20 +220,21 @@
 
           if (data.error) {
             log("<b>[API Error]:</b> " + data.error.message);
-            speak("API Key Error. Check your log screen.");
+            speak("API error detected.", () => safeStartListening());
             return;
           }
 
           const ultronReply = data.candidates[0].content.parts[0].text;
           log("<b>[ULTRON]:</b> " + ultronReply);
           
-          // Speak response, then re-open microphone for back-and-forth chat
+          // Speak response, then automatically turn the mic back on for back-and-forth chat
           speak(ultronReply, () => {
-            setTimeout(() => recognition.start(), 1000);
+            safeStartListening();
           });
 
         } catch (err) {
-          log("<b>[System Error]:</b> Could not reach Google AI servers.");
+          log("<b>[System Error]:</b> Network error communicating with servers.");
+          setTimeout(safeStartListening, 2000);
         }
       };
     }
